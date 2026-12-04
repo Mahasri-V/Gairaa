@@ -1,0 +1,71 @@
+name: HR Data Warehouse CI
+
+on:
+  push:
+    paths:
+      - "HR_Data_warehouse/**"
+      - ".github/workflows/hr-data-warehouse-ci.yml"
+  pull_request:
+    branches:
+      - main
+      - dev
+    paths:
+      - "HR_Data_warehouse/**"
+      - ".github/workflows/hr-data-warehouse-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HR_Data_warehouse/workforce-hr-warehouse/ui/frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: HR_Data_warehouse/workforce-hr-warehouse/ui/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Lint frontend
+        run: npm run lint
+
+      - name: Build frontend
+        run: npm run build
+
+  python:
+    name: Python tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HR_Data_warehouse
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: HR_Data_warehouse/workforce-hr-warehouse/requirements-ci.txt
+
+      - name: Install CI dependencies
+        run: python -m pip install -r workforce-hr-warehouse/requirements-ci.txt
+
+      - name: Check Python syntax
+        run: python -m compileall -q dags transformations/src workforce-hr-warehouse/ui/backend workforce-hr-warehouse/tests
+
+      - name: Run unit tests
+        run: python -m pytest -q workforce-hr-warehouse/tests
