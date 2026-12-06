@@ -1,0 +1,56 @@
+name: HR Data Warehouse CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend lint and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HR_Data_warehouse/snowflake_hr_app/frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: HR_Data_warehouse/snowflake_hr_app/frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Lint frontend
+        run: npm run lint
+      - name: Build frontend
+        run: npm run build
+
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: HR_Data_warehouse
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: HR_Data_warehouse/snowflake_hr_app/requirements.txt
+      - name: Install backend and test dependencies
+        run: python -m pip install -r snowflake_hr_app/requirements.txt pytest
+      - name: Check Python syntax
+        run: python -m compileall -q snowflake_hr_app dags/workforce_hr_snowflake_upload_dag.py
+      - name: Run backend tests
+        run: python -m pytest -q snowflake_hr_app/tests

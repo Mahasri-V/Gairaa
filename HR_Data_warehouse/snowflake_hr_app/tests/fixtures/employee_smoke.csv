@@ -1,0 +1,4 @@
+EmployeeNumber,Department,JobRole,Gender,MonthlyIncome,Attrition,Age
+000101,QA Sandbox,Analyst,Female,5600,No,32
+000102,QA Sandbox,Engineer,Male,7200,Yes,40
+000103,People Operations,Coordinator,Nonbinary,4800,No,27
