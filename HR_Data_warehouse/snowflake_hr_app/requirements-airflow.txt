@@ -1,0 +1,7 @@
+# Install these in the existing Airflow worker environment; do not reinstall Airflow itself.
+snowflake-connector-python>=5.2,<6
+pandas>=2.2,<3
+openpyxl>=3.1,<4
+xlrd>=2,<3
+pyarrow>=18,<25
+python-dotenv>=1,<2

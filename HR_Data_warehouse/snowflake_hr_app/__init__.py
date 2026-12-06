@@ -1,0 +1,1 @@
+"""Snowflake-first application package."""
