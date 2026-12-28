@@ -156,7 +156,7 @@ def test_string_cleaning_preserves_meaningful_punctuation_and_audits_changes():
     raw = {
         "Department": "  IT\u200b  ",
         "Job Title": " Customer   Support / R&D ",
-        "First Name": "  Ana-María O'Neil ",
+        "First Name": "  Ana-Mar\u00eda O'Neil ",
         "Email": " Ana+hr@example.com ",
     }
     cleaned, audit = normalized_record_with_audit(raw, {
@@ -165,7 +165,7 @@ def test_string_cleaning_preserves_meaningful_punctuation_and_audits_changes():
 
     assert cleaned == {
         "department": "IT", "job_title": "Customer Support / R&D",
-        "first_name": "Ana-María O'Neil", "email": "Ana+hr@example.com",
+        "first_name": "Ana-Mar\u00eda O'Neil", "email": "Ana+hr@example.com",
     }
     assert raw["Department"] == "  IT\u200b  "
     department_audit = next(item for item in audit if item["column_name"] == "department")
@@ -226,14 +226,14 @@ def test_duplicate_identity_uses_roster_grain_only_for_employee_datasets():
 
 
 def test_fastapi_application_exposes_upload_and_gold_analytics_routes():
-    paths = {route.path for route in api.app.routes}
+    paths = set(api.app.openapi()["paths"])
     assert "/api/uploads" in paths
     assert "/api/analytics" in paths
     assert "/api/layers/{layer}" in paths
 
 
 def test_mixed_salary_values_keep_numeric_schema_and_reject_bad_rows():
-    rows = [{"salary": "₹75,000"}, {"salary": "65000"}, {"salary": "bad"}]
+    rows = [{"salary": "\u20b975,000"}, {"salary": "65000"}, {"salary": "bad"}]
     schema = infer_schema(rows)
     assert schema["salary"] == "INTEGER"
     assert normalized_record(rows[0], schema)["salary"] == 75000

@@ -7,3 +7,4 @@ python-multipart>=0.0.9
 pytest>=8,<10
 -r langgraph_ai/requirements.txt
 -r snowflake_hr_app/requirements.txt
+httpx2
