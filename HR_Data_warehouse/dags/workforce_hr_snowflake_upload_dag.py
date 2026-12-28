@@ -7,9 +7,11 @@ from pathlib import Path
 from airflow import DAG
 from airflow.providers.standard.operators.python import PythonOperator
 
-APP_ROOT = (Path(__file__).resolve().parents[1] / "snowflake_hr_app").resolve()
-if str(APP_ROOT) not in sys.path:
-    sys.path.insert(0, str(APP_ROOT))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+APP_ROOT = (REPO_ROOT / "snowflake_hr_app").resolve()
+for _path in (str(REPO_ROOT), str(APP_ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 
 def run_snowflake_upload(dag_run=None):
@@ -17,13 +19,27 @@ def run_snowflake_upload(dag_run=None):
 
     conf = getattr(dag_run, "conf", {}) or {}
     required = ("batch_id", "file_path", "source_file", "file_format")
-    missing = [key for key in required if not conf.get(key)]
+    missing = [key for key in required if not str(conf.get(key) or "").strip()]
     if missing:
-        raise ValueError(f"Upload DAG run is missing fields: {missing}")
-    path = Path(conf["file_path"]).resolve()
-    if UPLOAD_ROOT not in path.parents or not path.is_file():
-        raise ValueError("Uploaded file is missing from the shared Snowflake app upload directory.")
-    return process_batch(conf["batch_id"], str(path), conf["source_file"], conf["file_format"])
+        raise ValueError(f"Upload DAG run is missing required fields: {missing}")
+
+    fmt = str(conf["file_format"]).strip().lower().lstrip(".")
+    supported_formats = {"csv", "xlsx", "xls", "json", "parquet"}
+    if fmt not in supported_formats:
+        raise ValueError(
+            f"Unsupported file_format '{conf['file_format']}'. Supported formats: {sorted(supported_formats)}."
+        )
+
+    path = Path(str(conf["file_path"])).resolve()
+    if UPLOAD_ROOT not in path.parents:
+        raise ValueError(
+            f"Uploaded file_path '{path}' is outside the configured upload root '{UPLOAD_ROOT}'."
+        )
+    if not path.is_file():
+        raise ValueError(
+            f"Uploaded file '{path}' does not exist in the configured upload root '{UPLOAD_ROOT}'."
+        )
+    return process_batch(str(conf["batch_id"]).strip(), str(path), str(conf["source_file"]).strip(), fmt)
 
 
 with DAG(

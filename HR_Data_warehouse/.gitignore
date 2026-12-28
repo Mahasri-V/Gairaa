@@ -1,0 +1,70 @@
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Test and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Frontend build and browser-test output
+snowflake_hr_app/frontend/dist/
+snowflake_hr_app/frontend/playwright-report/
+snowflake_hr_app/frontend/test-results/
+
+# Logs
+logs/
+*.log
+
+# IDE
+.vscode/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+
+
+
+gitignore
+# Local HR data and historical backups
+/backups/
+/data/
+
+# Private keys and database dumps
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.sql.gz
+
+
+# All backup folders, including nested project backups
+**/backups/
+
+# Local secrets and credentials
+/secrets/
+**/secrets/
+.env*
+!.env.example
+
+# Local HR uploads
+snowflake_hr_app/storage/uploads/
+
+# Historical integration snapshots
+/langgraph_ai/integration_backups/
+
+# Local transformation datasets
+/transformations/data/
+
+# Obsolete ETL backup
+/src/etl/attendance_bronze_ingestion_backup.py

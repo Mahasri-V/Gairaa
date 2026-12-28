@@ -1,0 +1,24 @@
+flowchart TD
+    U[Dashboard user] -->|question, selected batch UUID, conversation ID| API[Planned FastAPI adapter]
+    API --> IN[Understand question]
+    IN --> CTX[Load selected batch context]
+    CTX -->|not found, pending, Snowflake error| ERR[Error handling]
+    CTX -->|completed batch| SEL[Select fixed analysis tool]
+    SEL -->|unsupported or missing column| ERR
+    SEL --> AN[Run batch-scoped read-only analysis]
+    AN -->|query error| ERR
+    AN -->|verified result| RESP[Grounded response]
+    ERR --> RESP
+    RESP --> OUT[Answer, analysis type, supporting data]
+    subgraph Query boundary
+        AL[Allowlisted CONTROL, SILVER tables]
+        RO[Bound batch predicate, parameterized SELECT, timeout, row limits]
+        AN --> RO --> AL
+        AL --> AN
+    end
+    subgraph Optional language model
+        EV[Verified tool evidence] --> LLM[Optional configured LLM formats answer]
+        LLM --> RESP
+    end
+    MEM[(Short-lived LangGraph checkpointer)] --- IN
+    MEM --- RESP

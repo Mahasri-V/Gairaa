@@ -1,0 +1,129 @@
+name: hr_data_warehouse
+
+x-airflow-common: &airflow-common
+  env_file:
+    - .env
+    - .env.airflow-secrets
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    HR_SNOWFLAKE_UPLOAD_ROOT: /opt/airflow/snowflake_hr_app/storage/uploads
+  restart: always
+  volumes:
+    - ./.env:/opt/airflow/.env:ro
+    - ./dags:/opt/airflow/dags
+    - ./data:/opt/airflow/data
+    - ./ingestion:/opt/airflow/ingestion
+    - ./logs:/opt/airflow/logs
+    - ./secrets:/opt/airflow/secrets
+    - ./sql:/opt/airflow/sql
+    - ./transformations:/opt/airflow/transformations
+    - ./config:/opt/airflow/config:ro
+    - ./snowflake_hr_app/processing:/opt/airflow/snowflake_hr_app/processing:ro
+    - ./snowflake_hr_app/sql:/opt/airflow/snowflake_hr_app/sql:ro
+    - ./snowflake_hr_app/storage/uploads:/opt/airflow/snowflake_hr_app/storage/uploads
+
+services:
+  # The application database remains in its separate workforce-hr-warehouse project.
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - workforce_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  airflow-api-server:
+    <<: *airflow-common
+    image: hr_data_warehouse-airflow-api-server:latest
+    command: api-server
+    ports:
+      - "8083:8080"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v2/monitor/health', timeout=3).close()"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-metadata-migrate:
+    <<: *airflow-common
+    image: hr_data_warehouse-airflow-api-server:latest
+    command: db migrate
+    profiles:
+      - metadata-setup
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-scheduler:
+    <<: *airflow-common
+    build:
+      context: .
+      dockerfile: Dockerfile.airflow-scheduler
+    image: hr_data_warehouse-airflow-scheduler:latest
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname \"$${HOSTNAME}\""]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-api-server:
+        condition: service_healthy
+    volumes:
+      - ./.env:/opt/airflow/.env:ro
+      - ./dags:/opt/airflow/dags
+      - ./data:/opt/airflow/data
+      - ./ingestion:/opt/airflow/ingestion
+      - ./logs:/opt/airflow/logs
+      - ./secrets:/opt/airflow/secrets
+      - ./sql:/opt/airflow/sql
+      - ./transformations:/opt/airflow/transformations
+      - ./config:/opt/airflow/config:ro
+      - ./snowflake_hr_app/processing:/opt/airflow/snowflake_hr_app/processing:ro
+      - ./snowflake_hr_app/sql:/opt/airflow/snowflake_hr_app/sql:ro
+      - ./snowflake_hr_app/storage/uploads:/opt/airflow/snowflake_hr_app/storage/uploads
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    image: hr_data_warehouse-airflow-dag-processor:latest
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type DagProcessorJob --hostname \"$${HOSTNAME}\""]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 120s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      airflow-api-server:
+        condition: service_healthy
+
+volumes:
+  workforce_postgres_data:
+    external: true
+    name: hr_data_warehouse_workforce_postgres_data
