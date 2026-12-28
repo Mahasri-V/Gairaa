@@ -1,10 +1,23 @@
-"""Bounded parsers for CSV, Excel, JSON and Parquet source files."""
+"""Bounded parsers and full-dataset profiler for CSV, Excel, JSON and Parquet source files."""
 
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
+import re
 
 import pandas as pd
-from .transform import infer_schema
+from .transform import (
+    _EMBEDDED_JUNK_CHARS_RE,
+    _is_categorical_text_column,
+    _is_empty,
+    _numeric_token,
+    detect_dataset,
+    infer_schema_from_samples,
+    normalize_column,
+    normalized_record_with_audit,
+    record_hash,
+    validate_record,
+)
 
 BATCH_SIZE = 1000
 
@@ -146,6 +159,11 @@ def iter_record_batches(path: Path, file_format: str):
         for frame in pd.read_csv(path, dtype=object, chunksize=BATCH_SIZE, keep_default_na=False):
             yield frame.to_dict(orient="records")
     elif fmt in {"xlsx", "xls"}:
+        if fmt == "xls":
+            try:
+                import xlrd  # noqa: F401
+            except ImportError as exc:
+                raise ValueError("Legacy Excel (.xls) uploads require xlrd. Convert to .xlsx or install xlrd.") from exc
         frame = pd.read_excel(path, dtype=object, keep_default_na=False)
         for start in range(0, len(frame), BATCH_SIZE):
             yield frame.iloc[start : start + BATCH_SIZE].to_dict(orient="records")
@@ -163,21 +181,177 @@ def iter_record_batches(path: Path, file_format: str):
         raise ValueError(f"Unsupported file format: {fmt}")
 
 
+def _date_format_label(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    token = value.strip()
+    if not token:
+        return None
+    patterns = (
+        (r"^\d{4}-\d{2}-\d{2}$", "YYYY-MM-DD"),
+        (r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", "ISO-DATETIME"),
+        (r"^\d{2}/\d{2}/\d{4}$", "DD/MM or MM/DD/YYYY"),
+        (r"^\d{4}/\d{2}/\d{2}$", "YYYY/MM/DD"),
+        (r"^\d{2}-\d{2}-\d{4}$", "DD-MM or MM-DD-YYYY"),
+        (r"^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}$", "DD Mon YYYY"),
+        (r"^[A-Za-z]{3,9}\s+\d{1,2},\s+\d{4}$", "Mon DD, YYYY"),
+        (r"^\d{1,2}-[A-Za-z]{3,9}-\d{4}$", "DD-Mon-YYYY"),
+    )
+    for regex, label in patterns:
+        if re.match(regex, token):
+            return label
+    return None
+
+
+def _profile_duplicate_key(record: dict, dataset_type: str, digest: str):
+    if dataset_type == "employee":
+        employee_number = next(
+            (record.get(name) for name in ("employee_number", "employee_id", "employee_no") if record.get(name) is not None),
+            None,
+        )
+        if employee_number is not None and str(employee_number).strip():
+            return ("employee", str(employee_number).strip().casefold())
+    return ("record", digest)
+
+
 def inspect_file(path: Path, file_format: str, preview_limit: int = 20):
+    """Stream the entire file to discover columns, schema, and a full profiling report."""
     columns = []
+    seen_columns = set()
     preview = []
-    sample = []
     count = 0
+
+    # Pass 1: discover every column across the ENTIRE file (including columns
+    # first appearing after row 5,000) and gather bounded per-column non-empty
+    # observations so memory stays bounded while late columns are typed accurately.
+    samples_by_column: dict[str, list] = {}
+    per_column_sample_cap = 500
     for batch in iter_record_batches(path, file_format):
-        if not columns and batch:
-            columns = list(batch[0].keys())
-        count += len(batch)
-        if len(sample) < BATCH_SIZE:
-            sample.extend(batch[: BATCH_SIZE - len(sample)])
-        if len(preview) < preview_limit:
-            preview.extend(batch[: preview_limit - len(preview)])
+        for row in batch:
+            if not isinstance(row, dict):
+                continue
+            for key, value in row.items():
+                if key not in seen_columns:
+                    seen_columns.add(key)
+                    columns.append(key)
+                norm_key = normalize_column(key)
+                bucket = samples_by_column.setdefault(norm_key, [])
+                if len(bucket) < per_column_sample_cap and not _is_empty(value):
+                    bucket.append(value)
+            count += 1
+            if len(preview) < preview_limit:
+                preview.append(row)
     if count == 0:
         raise ValueError("The file contains no records.")
     if not columns:
         raise ValueError("The file has no detectable columns.")
-    return {"columns": columns, "schema": infer_schema(sample), "records": count, "preview": preview}
+
+    dataset_type = detect_dataset(columns)
+    schema = infer_schema_from_samples(samples_by_column)
+    norm_columns = [normalize_column(c) for c in columns]
+
+    # Pass 2: profile every row in the dataset (missing, duplicates, invalid, format issues).
+    missing_by_column = {col: 0 for col in norm_columns}
+    invalid_by_reason: dict[str, int] = {}
+    invalid_records = 0
+    duplicate_rows = 0
+    seen_keys = set()
+
+    case_variants: dict[str, dict[str, set[str]]] = {}
+    date_formats_by_col: dict[str, set[str]] = {}
+    special_char_counts: dict[str, int] = {}
+    mixed_numeric_cols: dict[str, dict[str, int]] = {}
+    numeric_types = {"INTEGER", "NUMBER", "DECIMAL", "NUMERIC", "FLOAT", "DOUBLE", "REAL"}
+
+    for batch in iter_record_batches(path, file_format):
+        for raw in batch:
+            if not isinstance(raw, dict):
+                raw = {"value": raw}
+            raw_norm = {normalize_column(k): v for k, v in raw.items()}
+            for col in norm_columns:
+                val = raw_norm.get(col)
+                if _is_empty(val):
+                    missing_by_column[col] = missing_by_column.get(col, 0) + 1
+                    continue
+                if isinstance(val, str):
+                    stripped = val.strip()
+                    if schema.get(col) == "DATE":
+                        fmt_label = _date_format_label(stripped)
+                        if fmt_label:
+                            date_formats_by_col.setdefault(col, set()).add(fmt_label)
+                    elif schema.get(col) in numeric_types:
+                        bucket = mixed_numeric_cols.setdefault(col, {"numeric": 0, "non_numeric": 0})
+                        try:
+                            Decimal(_numeric_token(stripped, col))
+                            bucket["numeric"] += 1
+                        except InvalidOperation:
+                            bucket["non_numeric"] += 1
+                    elif _is_categorical_text_column(col) and any(ch.isalpha() for ch in stripped):
+                        variants = case_variants.setdefault(col, {}).setdefault(stripped.casefold(), set())
+                        if len(variants) < 10:
+                            variants.add(stripped)
+                        if _EMBEDDED_JUNK_CHARS_RE.search(stripped):
+                            special_char_counts[col] = special_char_counts.get(col, 0) + 1
+
+            cleaned, _audit = normalized_record_with_audit(raw, schema)
+            reasons = validate_record(cleaned, dataset_type, schema)
+            digest = record_hash(cleaned)
+            dup_key = _profile_duplicate_key(cleaned, dataset_type, digest)
+            if dup_key in seen_keys:
+                duplicate_rows += 1
+                reasons.append("duplicate_employee_id" if dup_key[0] == "employee" else "duplicate_record_in_batch")
+            else:
+                seen_keys.add(dup_key)
+                if reasons:
+                    invalid_records += 1
+            for reason in reasons:
+                invalid_by_reason[reason] = invalid_by_reason.get(reason, 0) + 1
+
+    inconsistent_case = [
+        {"column": col, "distinct_case_groups": sum(1 for forms in groups.values() if len(forms) > 1)}
+        for col, groups in sorted(case_variants.items())
+        if any(len(forms) > 1 for forms in groups.values())
+    ]
+    inconsistent_dates = [
+        {"column": col, "formats": sorted(fmts)}
+        for col, fmts in sorted(date_formats_by_col.items())
+        if len(fmts) > 1
+    ]
+    special_chars_found = [
+        {"column": col, "count": cnt}
+        for col, cnt in sorted(special_char_counts.items())
+    ]
+    mixed_types_found = [
+        {"column": col, "numeric_values": stats["numeric"], "non_numeric_values": stats["non_numeric"]}
+        for col, stats in sorted(mixed_numeric_cols.items())
+        if stats["numeric"] > 0 and stats["non_numeric"] > 0
+    ]
+
+    missing_nonzero = {col: cnt for col, cnt in sorted(missing_by_column.items()) if cnt > 0}
+    profile = {
+        "total_rows": count,
+        "total_columns": len(columns),
+        "dataset_type": dataset_type,
+        "columns": columns,
+        "schema": schema,
+        "total_missing_values": sum(missing_nonzero.values()),
+        "missing_by_column": missing_nonzero,
+        "duplicate_rows": duplicate_rows,
+        "invalid_records": invalid_records,
+        "invalid_by_reason": dict(sorted(invalid_by_reason.items())),
+        "inconsistent_formats": {
+            "mixed_case_columns": inconsistent_case,
+            "mixed_date_columns": inconsistent_dates,
+            "special_character_columns": special_chars_found,
+            "mixed_numeric_columns": mixed_types_found,
+        },
+        "profiled_rows": count,
+    }
+    return {
+        "columns": columns,
+        "schema": schema,
+        "dataset_type": dataset_type,
+        "records": count,
+        "preview": preview,
+        "profile": profile,
+    }

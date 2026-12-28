@@ -1,0 +1,9 @@
+fastapi>=0.115,<1
+pandas>=2.2,<3
+psycopg2-binary>=2.9,<3
+bcrypt>=4.2,<5
+python-dotenv>=1,<2
+python-multipart>=0.0.9
+pytest>=8,<10
+-r langgraph_ai/requirements.txt
+-r snowflake_hr_app/requirements.txt
